@@ -28,7 +28,7 @@ you build next?
 
 The retry and network timeout tests and flow. I built with the assumption it could happen but have not tested.
 
-## Run locally
+## Run locally without Docker
 
 Install the dependencies:
 
@@ -36,13 +36,13 @@ Install the dependencies:
 python -m pip install -r requirements.txt
 ```
 
-Start the order service in one terminal:
+Start the order service in terminal 1:
 
 ```powershell
 uvicorn service.app:app --reload
 ```
 
-Start the interactive order builder in a second terminal:
+Start the interactive order builder in terminal 2:
 
 ```powershell
 python cli.py
@@ -50,6 +50,13 @@ python cli.py
 
 The CLI uses `http://127.0.0.1:8000` by default. Set `PIZZA_SERVICE_URL` if the
 service uses another host or port.
+
+On Windows PowerShell, use:
+
+```powershell
+$env:PIZZA_SERVICE_URL = "http://127.0.0.1:8000"
+python cli.py
+```
 
 ## Run tests
 
