@@ -1,0 +1,31 @@
+services:
+  api:
+    build: .
+    command: uvicorn service.app:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8000/docs')",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  cli:
+    build: .
+    command: python cli.py
+    environment:
+      PIZZA_SERVICE_URL: http://api:8000
+    depends_on:
+      api:
+        condition: service_healthy
+    stdin_open: true
+    tty: true
+    profiles:
+      - cli
+

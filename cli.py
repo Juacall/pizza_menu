@@ -153,10 +153,12 @@ def _print_order(
         output_fn(f"- {size.label}: {toppings}")
     try:
         breakdown = calculate_order(order, catalog)
-        output_fn(f"Subtotal: {_money(breakdown.items_subtotal)}")
+        subtotal_with_tip = breakdown.items_subtotal + breakdown.tip
+        output_fn(f"Subtotal including tip: {_money(subtotal_with_tip)}")
         if breakdown.discount:
             output_fn(f"Discount: -{_money(breakdown.discount)}")
         output_fn(f"Tax: {_money(breakdown.tax)}")
+        output_fn(f"Tip: {_money(breakdown.tip)}")
         output_fn(f"Total: {_money(breakdown.total)}")
     except PricingError as error:
         output_fn(f"Pricing error: {error}")
@@ -292,7 +294,7 @@ def _track_submitted_order(
             input_fn,
             output_fn,
             "Order status",
-            ["Check status", "Cancel order", "Done"],
+            ["Check status", "Print order description", "Advance order", "Cancel order", "Done"],
         )
         if choice == 1:
             try:
@@ -303,6 +305,20 @@ def _track_submitted_order(
             _pause(input_fn, output_fn)
         elif choice == 2:
             try:
+                description = service_client.get_order_description(submitted.order_id)
+                _print_order_description(description, output_fn)
+            except OrderServiceError as error:
+                output_fn(f"Could not get order description: {error}")
+            _pause(input_fn, output_fn)
+        elif choice == 3:
+            try:
+                advanced = service_client.advance_order(submitted.order_id)
+                output_fn(f"Order {advanced.order_id} status: {advanced.status}")
+            except OrderServiceError as error:
+                output_fn(f"Could not advance order: {error}")
+            _pause(input_fn, output_fn)
+        elif choice == 4:
+            try:
                 cancelled = service_client.cancel_order(submitted.order_id)
                 output_fn(f"Order {cancelled.order_id} status: {cancelled.status}")
             except OrderServiceError as error:
@@ -311,6 +327,27 @@ def _track_submitted_order(
             return
         else:
             return
+
+
+def _print_order_description(
+    description: dict,
+    output_fn: OutputFn,
+) -> None:
+    output_fn(f"\nOrder description: {description['order_id']}")
+    output_fn(f"Status: {description['status']}")
+    for item in description.get("items", []):
+        toppings = ", ".join(item.get("toppings", [])) or "no toppings"
+        output_fn(
+            f"- {item['quantity']} x {item['size_code']} pizza ({toppings})"
+        )
+    promo_codes = description.get("promo_codes", [])
+    if promo_codes:
+        output_fn(f"Promos: {', '.join(promo_codes)}")
+    tip = description.get("tip", {})
+    output_fn(f"Tip: {tip.get('value', '0.00')} ({tip.get('mode', 'dollars')})")
+    breakdown = description.get("breakdown", {})
+    if "total" in breakdown:
+        output_fn(f"Total: ${breakdown['total']}")
 
 
 def _check_existing_order(

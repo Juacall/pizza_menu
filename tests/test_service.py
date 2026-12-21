@@ -82,3 +82,24 @@ def test_service_rejects_invalid_catalog_entries_with_422(payload: dict) -> None
     )
 
     assert response.status_code == 422
+
+
+def test_service_returns_order_description() -> None:
+    from service.app import configure_store
+
+    configure_store(snapshot)
+    client = TestClient(app)
+    created = client.post(
+        "/orders",
+        json=create_payload().model_dump(),
+        headers={"Idempotency-Key": "description-test"},
+    )
+    order_id = created.json()["order_id"]
+
+    response = client.get(f"/orders/{order_id}/description")
+
+    assert response.status_code == 200
+    description = response.json()
+    assert description["order_id"] == order_id
+    assert description["items"][0]["size_code"] == "small"
+    assert description["tip"] == {"mode": "dollars", "value": "1.25"}

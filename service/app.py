@@ -128,6 +128,17 @@ class OrderStore:
             raise HTTPException(status_code=404, detail="Order not found.")
         return order
 
+    def describe_order(self, order_id: str) -> dict:
+        order = self.get_order(order_id)
+        return {
+            "order_id": order["order_id"],
+            "status": order["status"],
+            "items": order["items"],
+            "promo_codes": order["promo_codes"],
+            "tip": order["tip"],
+            "breakdown": order["breakdown"],
+        }
+
     def cancel_order(self, order_id: str) -> dict:
         with self._lock:
             order = self._orders.get(order_id)
@@ -208,6 +219,12 @@ def check_idempotency(key: str):
 def get_order(order_id: str):
     assert STORE is not None, "Store not configured"
     return STORE.get_order(order_id)
+
+
+@app.get("/orders/{order_id}/description")
+def describe_order(order_id: str):
+    assert STORE is not None, "Store not configured"
+    return STORE.describe_order(order_id)
 
 
 @app.post("/orders/{order_id}/cancel")

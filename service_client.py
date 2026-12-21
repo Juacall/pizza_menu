@@ -116,5 +116,11 @@ class OrderServiceClient:
     def get_order(self, order_id: str) -> ServiceOrder:
         return self._to_service_order(self._request("GET", f"/orders/{order_id}"))
 
+    def get_order_description(self, order_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/orders/{order_id}/description")
+
     def cancel_order(self, order_id: str) -> ServiceOrder:
         return self._to_service_order(self._request("POST", f"/orders/{order_id}/cancel"))
+
+    def advance_order(self, order_id: str) -> ServiceOrder:
+        return self._to_service_order(self._request("POST", f"/orders/{order_id}/advance"))
