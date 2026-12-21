@@ -12,6 +12,7 @@ from pricing import (
     remove_from_order,
 )
 from pricing_models import LineItem, OrderDraft, TAX_RATE, TipSpec
+from service_client import OrderServiceClient, OrderServiceError, ServiceOrder
 from tables import PROMOS, SIZES, TOPPINGS, TOPPING_CATEGORIES
 
 
@@ -125,7 +126,10 @@ def _select_toppings(
         )
         preview_order = OrderDraft(
             attempt_id=order.attempt_id,
-            items=[preview_item],
+            items=[
+                preview_item if existing.line_id == item.line_id else existing
+                for existing in order.items
+            ],
             promo_codes=list(order.promo_codes),
             tip=order.tip,
         )
@@ -207,27 +211,129 @@ def _update_order(
     input_fn: InputFn,
     output_fn: OutputFn,
 ) -> None:
-    item = order.items[0]
     choice = _menu_choice(
         input_fn,
         output_fn,
         "Update order",
-        ["Change pizza size", "Change toppings", "Return to order"],
+        [
+            "Change pizza size",
+            "Change toppings",
+            "Add another pizza",
+            "Remove a pizza",
+            "Return to order",
+        ],
     )
     if choice == 1:
+        item = order.items[_select_item_index(order, input_fn, output_fn)]
         size_code = _select_size(input_fn, output_fn)
         item = LineItem(item.line_id, size_code, item.quantity, item.toppings)
         _replace_item(order, item)
         _show_status_total(order, catalog, output_fn, f"{SIZES[size_code].label} selected.")
         _pause(input_fn, output_fn)
     elif choice == 2:
+        item = order.items[_select_item_index(order, input_fn, output_fn)]
         _replace_item(order, _select_toppings(order, item, catalog, input_fn, output_fn))
         _pause(input_fn, output_fn)
+    elif choice == 3:
+        _add_pizza(order, catalog, input_fn, output_fn)
+    elif choice == 4:
+        if len(order.items) == 1:
+            output_fn("An order must contain at least one pizza.")
+        else:
+            index = _select_item_index(order, input_fn, output_fn)
+            removed = order.items[index]
+            remove_from_order(order, removed.line_id)
+            output_fn("Pizza removed.")
+            _show_status_total(order, catalog, output_fn, "Order updated.")
+        _pause(input_fn, output_fn)
+
+
+def _select_item_index(
+    order: OrderDraft,
+    input_fn: InputFn,
+    output_fn: OutputFn,
+) -> int:
+    options = []
+    for item in order.items:
+        size = SIZES[item.size_code]
+        toppings = ", ".join(item.toppings) if item.toppings else "no toppings"
+        options.append(f"{size.label} ({toppings})")
+    return _menu_choice(input_fn, output_fn, "Choose a pizza", options) - 1
+
+
+def _add_pizza(
+    order: OrderDraft,
+    catalog: CatalogSnapshot,
+    input_fn: InputFn,
+    output_fn: OutputFn,
+) -> None:
+    size_code = _select_size(input_fn, output_fn)
+    item = LineItem(str(uuid4()), size_code, 1)
+    add_to_order(order, item)
+    _show_status_total(order, catalog, output_fn, f"{SIZES[size_code].label} added.")
+    _pause(input_fn, output_fn)
+
+
+def _track_submitted_order(
+    submitted: ServiceOrder,
+    service_client: OrderServiceClient,
+    input_fn: InputFn,
+    output_fn: OutputFn,
+) -> None:
+    output_fn(f"Order submitted. Order ID: {submitted.order_id}")
+    output_fn(f"Status: {submitted.status}")
+    breakdown = submitted.data.get("breakdown", {})
+    if isinstance(breakdown, dict) and "total" in breakdown:
+        output_fn(f"Server calculated total: {_money(Decimal(str(breakdown['total'])))}")
+    _pause(input_fn, output_fn)
+
+    while True:
+        choice = _menu_choice(
+            input_fn,
+            output_fn,
+            "Order status",
+            ["Check status", "Cancel order", "Done"],
+        )
+        if choice == 1:
+            try:
+                current = service_client.get_order(submitted.order_id)
+                output_fn(f"Order {current.order_id} status: {current.status}")
+            except OrderServiceError as error:
+                output_fn(f"Could not check order status: {error}")
+            _pause(input_fn, output_fn)
+        elif choice == 2:
+            try:
+                cancelled = service_client.cancel_order(submitted.order_id)
+                output_fn(f"Order {cancelled.order_id} status: {cancelled.status}")
+            except OrderServiceError as error:
+                output_fn(f"Could not cancel order: {error}")
+            _pause(input_fn, output_fn)
+            return
+        else:
+            return
+
+
+def _check_existing_order(
+    service_client: OrderServiceClient,
+    input_fn: InputFn,
+    output_fn: OutputFn,
+) -> None:
+    order_id = input_fn("Enter order ID, or press Enter to go back: ").strip()
+    if not order_id:
+        return
+    try:
+        order = service_client.get_order(order_id)
+    except OrderServiceError as error:
+        output_fn(f"Could not check order status: {error}")
+        _pause(input_fn, output_fn)
+        return
+    _track_submitted_order(order, service_client, input_fn, output_fn)
 
 
 def _review_order(
     order: OrderDraft,
     catalog: CatalogSnapshot,
+    service_client: OrderServiceClient,
     input_fn: InputFn,
     output_fn: OutputFn,
 ) -> str:
@@ -262,19 +368,25 @@ def _review_order(
         elif choice == 4:
             _update_tip(order, catalog, input_fn, output_fn)
         else:
-            output_fn("Order finalized.")
-            _pause(input_fn, output_fn)
+            output_fn("Submitting order...")
+            try:
+                submitted = service_client.submit_order(order)
+            except OrderServiceError as error:
+                output_fn(f"Could not submit order: {error}")
+                _pause(input_fn, output_fn)
+                continue
+            _track_submitted_order(submitted, service_client, input_fn, output_fn)
             return "finished"
 
 
-def _start_order(input_fn: InputFn, output_fn: OutputFn) -> None:
+def _start_order(
+    service_client: OrderServiceClient,
+    input_fn: InputFn,
+    output_fn: OutputFn,
+) -> None:
     catalog = build_catalog()
     order = OrderDraft()
-    size_code = _select_size(input_fn, output_fn)
-    item = LineItem(str(uuid4()), size_code, 1)
-    add_to_order(order, item)
-    _show_status_total(order, catalog, output_fn, f"{SIZES[size_code].label} selected.")
-    _pause(input_fn, output_fn)
+    _add_pizza(order, catalog, input_fn, output_fn)
 
     while True:
         _print_order(order, catalog, output_fn)
@@ -282,39 +394,50 @@ def _start_order(input_fn: InputFn, output_fn: OutputFn) -> None:
             input_fn,
             output_fn,
             "Next step",
-            ["Add toppings", "Finalize order", "Change pizza size"],
+            ["Add toppings", "Finalize order", "Change pizza size", "Add another pizza"],
         )
         if choice == 1:
-            _replace_item(order, _select_toppings(order, order.items[0], catalog, input_fn, output_fn))
+            item = order.items[_select_item_index(order, input_fn, output_fn)]
+            _replace_item(order, _select_toppings(order, item, catalog, input_fn, output_fn))
             _pause(input_fn, output_fn)
         elif choice == 2:
-            result = _review_order(order, catalog, input_fn, output_fn)
+            result = _review_order(order, catalog, service_client, input_fn, output_fn)
             if result in {"finished", "cancelled"}:
                 return
-        else:
-            current = order.items[0]
+        elif choice == 3:
+            item = order.items[_select_item_index(order, input_fn, output_fn)]
             size_code = _select_size(input_fn, output_fn)
             _replace_item(
                 order,
-                LineItem(current.line_id, size_code, current.quantity, current.toppings),
+                LineItem(item.line_id, size_code, item.quantity, item.toppings),
             )
             _show_status_total(order, catalog, output_fn, f"{SIZES[size_code].label} selected.")
             _pause(input_fn, output_fn)
+        else:
+            _add_pizza(order, catalog, input_fn, output_fn)
 
 
-def run_cli(input_fn: InputFn = input, output_fn: OutputFn = print) -> None:
+def run_cli(
+    input_fn: InputFn = input,
+    output_fn: OutputFn = print,
+    service_client: OrderServiceClient | None = None,
+) -> None:
+    if service_client is None:
+        service_client = OrderServiceClient()
     while True:
         choice = _menu_choice(
             input_fn,
             output_fn,
             "Pizza Order",
-            ["Start order", "Cancel order", "Exit"],
+            ["Start order", "Cancel order", "Check order status", "Exit"],
         )
         if choice == 1:
-            _start_order(input_fn, output_fn)
+            _start_order(service_client, input_fn, output_fn)
         elif choice == 2:
             output_fn("Order canceled.")
             _pause(input_fn, output_fn)
+        elif choice == 3:
+            _check_existing_order(service_client, input_fn, output_fn)
         else:
             output_fn("Goodbye.")
             return
